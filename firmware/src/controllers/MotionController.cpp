@@ -31,6 +31,7 @@ enum AxisIndex {
 void MotionController::reset() {
   for (int i = 0; i < 6; i++) {
     filt_[i] = 0.0;
+    bias_[i] = 0.0;
   }
   motionActive_ = false;
 }
@@ -106,29 +107,90 @@ void MotionController::compute(const float raw[9], const float* baseline, float 
       (mag1PosX * mag1y - mag1PosY * mag1x);
   const float rz = swirlNum;
 
+  rawAxes_[0] = tx;
+  rawAxes_[1] = ty;
+  rawAxes_[2] = tz;
+  rawAxes_[3] = rx;
+  rawAxes_[4] = ry;
+  rawAxes_[5] = rz;
+
+  const float txc = tx - Config::K_TX_RY[ry >= 0.0 ? 0 : 1] * ry;
+  const float tyc = ty - Config::K_TY_RX[rx >= 0.0 ? 0 : 1] * rx;
+
   // Apply sign fixes and gains
   float y[6];
-  y[AXIS_TX] = Config::SIGN_AXIS[AXIS_TX] * tx * Config::GAIN_T[AXIS_TX];
-  y[AXIS_TY] = Config::SIGN_AXIS[AXIS_TY] * ty * Config::GAIN_T[AXIS_TY];
+  y[AXIS_TX] = Config::SIGN_AXIS[AXIS_TX] * txc * Config::GAIN_T[AXIS_TX];
+  y[AXIS_TY] = Config::SIGN_AXIS[AXIS_TY] * tyc * Config::GAIN_T[AXIS_TY];
   y[AXIS_TZ] = Config::SIGN_AXIS[AXIS_TZ] * tz * Config::GAIN_T[AXIS_TZ];
   y[AXIS_RX] = Config::SIGN_AXIS[AXIS_RX] * rx * Config::GAIN_R[AXIS_RX - 3];
   y[AXIS_RY] = Config::SIGN_AXIS[AXIS_RY] * ry * Config::GAIN_R[AXIS_RY - 3];
   y[AXIS_RZ] = Config::SIGN_AXIS[AXIS_RZ] * rz * Config::GAIN_R[AXIS_RZ - 3];
 
-  // Filter, clamp to range and dead zones.
+  // Dominant-axis suppression of what is left of the cross-talk.
+  if (Config::CROSSTALK_DOMINANCE_POW > 0.0) {
+    const int pairs[2][2] = {{AXIS_TY, AXIS_RX}, {AXIS_TX, AXIS_RY}};
+    for (int p = 0; p < 2; p++) {
+      const float t = fabs(y[pairs[p][0]]);
+      const float r = fabs(y[pairs[p][1]]);
+      if (r > t && r > 0.0) {
+        y[pairs[p][0]] *= powf(t / r, Config::CROSSTALK_DOMINANCE_POW);
+      }
+    }
+  }
+
+  // Spin cross-talk: Rz drags Tz, Rx and Ry with it (see Config.h).
+  if (Config::SPIN_DOMINANCE_POW > 0.0) {
+    const float spin = fabs(rz) - Config::SPIN_FREE;
+    if (spin > 0.0) {
+      const int axes[3] = {AXIS_TZ, AXIS_RX, AXIS_RY};
+      const float raws[3] = {tz, rx, ry};
+      const float ks[3] = {Config::K_TZ_RZ, Config::K_RXY_RZ, Config::K_RXY_RZ};
+      for (int j = 0; j < 3; j++) {
+        const float a = fabs(raws[j]);
+        const float b = ks[j] * spin;
+        if (b > a) y[axes[j]] *= powf(a / b, Config::SPIN_DOMINANCE_POW);
+      }
+    }
+  }
+
+  // Auto-zero: follow the rest value slowly while the knob is at rest.
+  bool resting = true;
+  for (int i = 0; i < 6; i++) {
+    if (fabs(y[i] - bias_[i]) > Config::AUTOZERO_THR) {
+      resting = false;
+      break;
+    }
+  }
+  if (resting) {
+    const float a = dt / (Config::AUTOZERO_TAU_S + dt);
+    for (int i = 0; i < 6; i++) {
+      bias_[i] += a * (y[i] - bias_[i]);
+    }
+  }
+  for (int i = 0; i < 6; i++) {
+    y[i] -= bias_[i];
+  }
+
+  // Filter always, then a continuous dead zone: the output starts from 0 at
+  // the edge of the dead zone and reaches AXIS_LIMIT at full deflection.
+  // (The original code reset the filter and cut the output to 0 below the
+  // dead zone, so crossing it made the axis jump between 0 and >= dead.)
   motionActive_ = false;
   for (int i = 0; i < 6; i++) {
     const float dead = axisBaseDead(i);
 
-    if (fabs(y[i]) < dead) {
-      filt_[i] = 0.0;
-    } else {
-      filt_[i] = lowpass(filt_[i], y[i], dt, Config::SMOOTH_TAU_S);
-    }
+    filt_[i] = lowpass(filt_[i], y[i], dt, Config::SMOOTH_TAU_S);
 
-    const float limited =
-        clampf(filt_[i], -Config::AXIS_LIMIT, Config::AXIS_LIMIT);
-    out[i] = hardZero(limited, dead);
+    const float mag = fabs(filt_[i]);
+    float v = 0.0;
+    if (mag > dead) {
+      float u = (mag - dead) / (Config::AXIS_LIMIT - dead);
+      if (u > 1.0) u = 1.0;
+      const float e = Config::RESPONSE_EXPO;
+      v = Config::AXIS_LIMIT * ((1.0 - e) * u + e * u * u * u);
+      if (filt_[i] < 0.0) v = -v;
+    }
+    out[i] = clampf(v, -Config::AXIS_LIMIT, Config::AXIS_LIMIT);
     if (out[i] != 0.0) {
       motionActive_ = true;
     }

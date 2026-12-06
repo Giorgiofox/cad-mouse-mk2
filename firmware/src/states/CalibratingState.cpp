@@ -18,6 +18,7 @@ void CalibratingState::update() {
   sensorController.updateCalibration();
 
   if (sensorController.calibrationDone()) {
+    StateMachine::idleState.flashOnNextEnter();
     stateMachine.changeState(&StateMachine::idleState);
   }
 }

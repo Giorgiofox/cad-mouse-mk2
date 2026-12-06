@@ -7,6 +7,8 @@ class IdleState : public State {
   void enter() override;
   void update() override;
   void exit() override;
+  // Next enter() plays the calibration-done flash before going solid.
+  void flashOnNextEnter() { flashOnEnter_ = true; }
 
  private:
   bool handleCalibrationRequest();
@@ -15,4 +17,5 @@ class IdleState : public State {
 
   unsigned long lastUpdateMs_ = 0;
   unsigned long lastActivityMs_ = 0;
+  bool flashOnEnter_ = false;
 };

@@ -9,7 +9,12 @@
 void IdleState::enter() {
   lastUpdateMs_ = 0;
   lastActivityMs_ = millis();
-  ledController.setSolid(Config::LED_IDLE_COLOR);
+  if (flashOnEnter_) {
+    flashOnEnter_ = false;
+    ledController.startFlash(Config::LED_IDLE_COLOR);
+  } else {
+    ledController.setSolid(Config::LED_IDLE_COLOR);
+  }
 }
 
 bool IdleState::handleCalibrationRequest() {
@@ -47,6 +52,11 @@ void IdleState::handleSleepTransition(unsigned long now) {
 
 void IdleState::update() {
   inputController.update();
+  ledController.updateFlash();
+  {
+    const uint16_t bits = inputController.buttonBits();
+    ledController.showButtons(bits & 0x0001, bits & 0x0002);
+  }
 
   if (handleCalibrationRequest()) {
     return;

@@ -1,6 +1,7 @@
 #include "controllers/TelemetryController.h"
 #include <Arduino.h>
 #include "Config.h"
+#include "Controllers.h"
 
 namespace {
 const int kPrintEvery = 5;
@@ -35,6 +36,12 @@ void TelemetryController::publish(const float motion[6], int buttonBits,
   Serial.println(motion[5]);
   Serial.print(">btn:");
   Serial.println(buttonBits & 0x0003);
+  const float* r = motionController.rawAxes();
+  const char* names[6] = {">rtx:", ">rty:", ">rtz:", ">rrx:", ">rry:", ">rrz:"};
+  for (int i = 0; i < 6; i++) {
+    Serial.print(names[i]);
+    Serial.println(r[i], 3);
+  }
   Serial.print(">hid:");
   Serial.println(hidReportSent ? 1 : 0);
 }

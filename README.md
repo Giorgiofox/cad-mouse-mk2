@@ -1,4 +1,182 @@
-# CAD Mouse MK2
+# CAD Mouse MK2 — Giorgiofox fork
+
+This is a fork of [sb-ocr/cad-mouse-mk2](https://github.com/sb-ocr/cad-mouse-mk2), the DIY 6DoF space mouse that uses three magnetic sensors and a 3D-printed spring. The fork keeps the original electronics and layout. It changes three things:
+
+- **Firmware:** the board presents itself to the computer as a 3Dconnexion SpaceMouse Compact, and the motion processing was tuned against a real SpaceMouse.
+- **Knob:** a new two-material version, a TPU grip over a PLA core.
+- **Printing:** a version of every insert-bearing part that takes M3 screws directly, plus softer springs.
+
+<p align="center">
+  <img src="./images/fork_photo.jpg" width="420" alt="The finished CAD Mouse MK2 with the TPU knob">
+</p>
+
+| Assembled (render) | TPU knob | TPU knob, exploded |
+|---|---|---|
+| <img src="./images/fork_render_full.png" width="280"> | <img src="./images/fork_render_tpu_knob.png" width="280"> | <img src="./images/fork_render_tpu_knob_exploded.png" width="280"> |
+
+---
+
+## Contents
+
+- [Firmware changes](#firmware-changes)
+- [Flashing](#flashing)
+- [TPU knob](#tpu-knob)
+- [Version without heat-set inserts](#version-without-heat-set-inserts)
+- [Softer springs](#softer-springs)
+- [Print profile for TPU](#print-profile-for-tpu)
+- [Original project](#original-project)
+
+---
+
+## Firmware changes
+
+All tuning values live in [`firmware/include/Config.h`](firmware/include/Config.h), and every one of them is commented there.
+
+### Recognised as a 3Dconnexion SpaceMouse Compact
+
+[`platformio.ini`](platformio.ini) sets the USB identity to VID `0x256F` / PID `0xC635`, manufacturer "3Dconnexion", product "SpaceMouse Compact". The 3Dconnexion drivers (3DxWare) identify devices by VID/PID only. With these values the mouse works out of the box in every application that supports a SpaceMouse: the 3Dconnexion settings panel, the viewer and per-application button mapping. No custom driver or HID remapping is needed.
+
+> Note: 3Dconnexion is a trademark of its owner. The ID is used only so that the official driver accepts this DIY device; the device is not affiliated with 3Dconnexion.
+
+### Motion processing
+
+The original pipeline was: raw axes → gain → low-pass filter → hard dead zone. In this fork it is:
+
+1. **Raw axes** (unchanged formulas from the three sensors).
+2. **Tilt/roll cross-talk compensation.** The knob pivots above the magnets, so tilting it also slides the magnets sideways, which the sensors read as a translation. Tilting forward used to zoom the view, and rolling sideways used to pan it. The coefficients were measured from recordings of pure tilts and pure rolls. They are different for each direction (`K_TY_RX`, `K_TX_RY`) and are subtracted from the translation axes before the gains are applied.
+3. **Gains** retuned against a real SpaceMouse:
+
+   | Axis | Original | Fork |
+   |---|---|---|
+   | Pan left/right, zoom | 28 | 50 |
+   | Pan up/down | 24 | 36 |
+   | Tilt, roll | 18 | 8 |
+   | Spin | 20 | 20 |
+
+4. **Dominant-axis suppression.** What the compensation leaves of the cross-talk is removed by scaling a translation axis by (translation/rotation)² whenever its paired rotation is the stronger of the two (`CROSSTALK_DOMINANCE_POW`). Pure moves pass through unchanged. Moves that combine a translation with a rotation still work, because the weaker axis fades out smoothly instead of switching off.
+5. **Spin cross-talk suppression.** Past roughly half of the spin travel, the spring also pulls the knob down and tilts it slightly, in both directions. Pan up/down, tilt and roll are therefore scaled down while a clear spin is in progress (`SPIN_FREE`, `K_TZ_RZ`, `K_RXY_RZ`, `SPIN_DOMINANCE_POW`). Real tilts and pushes never reach the spin threshold, so they are not affected.
+6. **Auto-zero.** The spring does not always return exactly to centre, and a small offset after a move made the view drift slowly. While every axis stays close to its rest value, the rest value now follows it, with a time constant of 1.5 s (`AUTOZERO_THR`, `AUTOZERO_TAU_S`). Any deliberate movement is far above the threshold.
+7. **Low-pass filter always running.** The original code reset the filter inside the dead zone, so every axis jumped from 0 to the dead-zone value when you started to move. That caused visible stutter in slow moves.
+8. **Continuous dead zone and response curve.** The output now starts at 0 at the edge of a smaller dead zone (6 instead of 16/20) and follows `out = L·((1−e)·u + e·u³)` up to full deflection. With `RESPONSE_EXPO = 0.15` the response is almost linear: small movements produce small, immediate motion, with a slight acceleration towards the end of travel.
+
+### LEDs
+
+- **Calibration done:** a rainbow spins around the ring for two turns, with each LED a different hue. The ring then turns solid green. The animation is non-blocking.
+- **Button feedback:** holding the left button turns the left half of the ring red, and holding the right button turns the right half blue. The ring returns to green on release. The LEDs are written only when a button changes state, so this costs nothing in the motion loop. If your board is mounted rotated, swap `LED_LEFT_MASK` and `LED_RIGHT_MASK`.
+
+### Telemetry
+
+With telemetry enabled, the serial output also includes the six raw axes (`>rtx … >rrz`) before compensation and gain. This is how the cross-talk coefficients above were measured.
+
+### Other notes
+
+- Holding both side buttons for 3 seconds still recalibrates the rest position, as in the original firmware.
+- The board can be reflashed without opening the case (see below), so tuning values can be changed at any time after final assembly.
+
+---
+
+## Flashing
+
+[`tools/flash_macos.sh`](tools/flash_macos.sh) builds the firmware with PlatformIO and flashes it, with no need to press the BOOT button:
+
+```bash
+tools/flash_macos.sh
+```
+
+The script does four things:
+
+1. Opens the board's serial port at 1200 baud, which reboots the RP2040 into its UF2 bootloader.
+2. Copies `firmware.uf2` onto the `RPI-RP2` drive.
+3. Waits for the drive to disappear.
+4. Checks that macOS sees the device again as a SpaceMouse Compact.
+
+The same 1200-baud trick works on Linux and Windows. Only the drive and port paths in the script are macOS-specific.
+
+---
+
+## TPU knob
+
+STLs in [`enclosure/stl/mods/tpu_knob/`](enclosure/stl/mods/tpu_knob), already oriented for printing (top face on the bed, no supports needed).
+
+| Part | File | Material |
+|---|---|---|
+| Core | `knob_core_PLA.stl` | PLA |
+| Grip cap | `knob_cap_TPU.stl` | TPU 95A |
+
+**Shape and fit:**
+- The outside is the original knob profile made 1 mm larger (Ø53.5). The overall height and the 2.25 mm clearance to the base are unchanged.
+- The TPU cap wraps the sides and the top edge, like the rubber grip on a commercial space mouse. A flat PLA disc (Ø41.5) stays visible in the middle and sits flush with the cap.
+- Four thin raised ribs on the cap give some grip without a sticky feel.
+
+**How the cap stays in place:**
+- It snaps over a 0.5 mm bead on the core.
+- It is keyed against rotation by three ribs on the core that fit three slots in the cap (0.15 mm clearance per side).
+
+**Assembly:**
+1. Fit the heat-set inserts and the magnet holder to the core, as in the original design.
+2. Slide the cap on from the top until it clicks into place.
+
+---
+
+## Version without heat-set inserts
+
+STLs in [`enclosure/stl/mods/no_heat_set_inserts/`](enclosure/stl/mods/no_heat_set_inserts). The insert holes were filled and replaced with **Ø2.5 mm pilot holes**, so M3 screws cut their own thread in the plastic. Hole positions and the orientation of each part are the same as in the original STLs. All other parts are printed from the original files unchanged.
+
+| Joint | Part with the pilot holes | Qty | Screw | Thread engagement |
+|---|---|---|---|---|
+| Bottom shell → top shell (corners) | `base_shell_top_M3.stl` | 4 | M3×16 | 4.1 mm |
+| Base → stem (from below) | `stem_M3.stl` | 3 | **M3×20** (was 16) | 8.5 mm |
+| Spring spacer + spring → stem (from above) | `stem_M3.stl` | 3 | M3×16 | 5.5 mm |
+| Magnet holder + spring → knob core (from below) | `knob_core_PLA_M3.stl` | 3 | M3×14 | 6.6 mm |
+| MCU cover → separator (from below) | `base_separator_M3.stl` | 2 | M3×14 | 3.9 mm |
+| Separator → bottom shell (centre) | `base_shell_bottom_M3.stl` | 1 | **M3×8** (was 6) | 6.3 mm |
+
+**Total:** 7 × M3×16, 3 × M3×20, 5 × M3×14, 1 × M3×8.
+
+**Tips:**
+- Print these parts with at least 4 perimeters, so that the screws bite into solid wall.
+- Drive each screw by hand the first time: go all the way in, back it out, then screw it in again. PLA threads strip easily, so stop as soon as the parts are tight.
+- If a hole strips, the Ø2.5 hole can still be opened up to Ø4.3 for a regular heat-set insert.
+
+`knob_core_PLA_M3.stl` is the core of the TPU knob, with direct screw holes.
+
+---
+
+## Softer springs
+
+STLs in [`enclosure/stl/mods/soft_springs/`](enclosure/stl/mods/soft_springs). These are the original 0.8 mm spring with thinner arms. The outline, holes and 4 mm height are unchanged.
+
+| File | Arm width | In-plane stiffness (pan, zoom, spin) | Out-of-plane stiffness (pan up/down, tilt, roll) |
+|---|---|---|---|
+| `01_spring_0_8_mm_30_deg.stl` (original) | 0.8 mm | 1 | 1 |
+| `03_spring_0_7_mm.stl` | 0.7 mm | ≈ 0.67 | ≈ 0.88 |
+| `02_spring_0_6_mm.stl` | 0.6 mm | ≈ 0.42 | ≈ 0.75 |
+
+In-plane stiffness scales with the cube of the arm width; out-of-plane stiffness scales with the width. The values are estimates, not measurements.
+
+**Printing:**
+- Print in PETG, like the original.
+- Use the Arachne perimeter generator (the PrusaSlicer default), so each 0.6 mm arm becomes a single continuous line.
+- Do not use a brim.
+
+Adding weight to the bottom of the base does not change how stiff the spring feels. It does stop the base from sliding or lifting, which makes the knob feel noticeably more precise.
+
+---
+
+## Print profile for TPU
+
+[`enclosure/print_profiles/Overture_TPU_95A_MK4S_HF0.4_bundle.ini`](enclosure/print_profiles/Overture_TPU_95A_MK4S_HF0.4_bundle.ini) is a PrusaSlicer config bundle (File → Import → Import Config Bundle) for Overture TPU 95A on a Prusa MK4S with a 0.4 high-flow nozzle. It was used to print the cap shown above. The settings are:
+
+- 225/230 °C nozzle, 50 °C bed;
+- 1 mm retraction;
+- 2.5 mm³/s maximum volumetric speed;
+- 3 perimeters, seam at the rear.
+
+---
+
+## Original project
+
+Everything below is from the original README by [sb-ocr](https://github.com/sb-ocr).
 
 Watch the build video ↓
 
@@ -9,6 +187,10 @@ This is the second iteration of my DIY CAD Mouse, rebuilt to behave like a real 
   Build instructions → [Instructables](https://www.instructables.com/CAD-Mouse-MK2-a-6DoF-Space-Mouse-Using-Magnets)
 
 <sub>⚠️ There have been several comments raising concerns about the longevity of the PETG spring. If it does not last as expected, a revision of the knob design will be needed.</sub>
+
+## License
+
+This fork is distributed under the same license as the original project, Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International. All modifications are © Giorgiofox and released under the same terms.
 
 [![CC BY-NC-SA 4.0][cc-by-nc-sa-shield]][cc-by-nc-sa]
 

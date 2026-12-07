@@ -2,7 +2,7 @@
 
 This is a fork of [sb-ocr/cad-mouse-mk2](https://github.com/sb-ocr/cad-mouse-mk2), the DIY 6DoF space mouse that uses three magnetic sensors and a 3D-printed spring. The fork keeps the original electronics and layout. It changes three things:
 
-- **Firmware:** the board presents itself to the computer as a 3Dconnexion SpaceMouse Compact, and the motion processing was tuned against a real SpaceMouse.
+- **Firmware:** the board presents itself to the computer as a 3Dconnexion SpaceMouse Compact. The sensors are read at twice the resolution and about six times the rate, the motion processing was tuned against a real SpaceMouse, and drift and lost USB reports are corrected automatically.
 - **Knob:** a new two-material version, a TPU grip over a PLA core.
 - **Printing:** a version of every insert-bearing part that takes M3 screws directly, plus softer springs.
 
@@ -38,26 +38,44 @@ All tuning values live in [`firmware/include/Config.h`](firmware/include/Config.
 
 > Note: 3Dconnexion is a trademark of its owner. The ID is used only so that the official driver accepts this DIY device; the device is not affiliated with 3Dconnexion.
 
+### Sensor readout: twice the resolution, about six times the rate
+
+The original firmware asked the TLx493D-A2B6 sensors for their "extra short" range. That chip does not have it, so the library rejected the request without reporting an error, and the sensors ran at full range, which is their coarsest resolution. Reading the three sensors also took about 7 ms, because the library waited for each sensor to finish a low-power conversion cycle. Its initialisation also put the I²C bus back to 100 kHz. Three changes in [`SensorController.cpp`](firmware/src/controllers/SensorController.cpp) fix this:
+
+- **Short range (x2).** This is the most sensitive range the A2B6 supports. The field at rest is about 35 mT, well inside it.
+- **I²C at 1 MHz** (fast-mode plus), set again after the sensors are initialised.
+- **Fast mode.** The sensors convert continuously, so a reading no longer waits for a new conversion.
+
+The main loop now runs at about 750 readings per second instead of about 130. The low-pass filter averages six times as many samples, so the noise at rest is roughly a tenth of what it was. This is what makes a small dead zone and higher gains possible without drift.
+
 ### Motion processing
 
 The original pipeline was: raw axes → gain → low-pass filter → hard dead zone. In this fork it is:
 
 1. **Raw axes** (unchanged formulas from the three sensors).
-2. **Tilt/roll cross-talk compensation.** The knob pivots above the magnets, so tilting it also slides the magnets sideways, which the sensors read as a translation. Tilting forward used to zoom the view, and rolling sideways used to pan it. The coefficients were measured from recordings of pure tilts and pure rolls. They are different for each direction (`K_TY_RX`, `K_TX_RY`) and are subtracted from the translation axes before the gains are applied.
+2. **Tilt/roll cross-talk compensation.** The knob pivots above the magnets, so tilting it also slides the magnets sideways, which the sensors read as a translation. Tilting forward used to zoom the view, and rolling sideways used to pan it. The slide grows faster than the tilt towards the end of travel, so the coefficient grows with the tilt: `k(r) = K1 + K2·|r|`, with a separate pair for each direction (`K_TY_RX`, `K2_TY_RX`, `K_TX_RY`, `K2_TX_RY`). The values were fitted on recordings of pure tilts and rolls with the 0.6 mm spring and a weighted base. If you use another spring, record and refit them, because the slide depends on the spring.
 3. **Gains** retuned against a real SpaceMouse:
 
    | Axis | Original | Fork |
    |---|---|---|
-   | Pan left/right, zoom | 28 | 50 |
-   | Pan up/down | 24 | 36 |
+   | Pan left/right, zoom | 28 | 75 |
+   | Pan up/down | 24 | 50 |
    | Tilt, roll | 18 | 8 |
    | Spin | 20 | 20 |
 
 4. **Dominant-axis suppression.** What the compensation leaves of the cross-talk is removed by scaling a translation axis by (translation/rotation)² whenever its paired rotation is the stronger of the two (`CROSSTALK_DOMINANCE_POW`). Pure moves pass through unchanged. Moves that combine a translation with a rotation still work, because the weaker axis fades out smoothly instead of switching off.
 5. **Spin cross-talk suppression.** Past roughly half of the spin travel, the spring also pulls the knob down and tilts it slightly, in both directions. Pan up/down, tilt and roll are therefore scaled down while a clear spin is in progress (`SPIN_FREE`, `K_TZ_RZ`, `K_RXY_RZ`, `SPIN_DOMINANCE_POW`). Real tilts and pushes never reach the spin threshold, so they are not affected.
-6. **Auto-zero.** The spring does not always return exactly to centre, and a small offset after a move made the view drift slowly. While every axis stays close to its rest value, the rest value now follows it, with a time constant of 1.5 s (`AUTOZERO_THR`, `AUTOZERO_TAU_S`). Any deliberate movement is far above the threshold.
-7. **Low-pass filter always running.** The original code reset the filter inside the dead zone, so every axis jumped from 0 to the dead-zone value when you started to move. That caused visible stutter in slow moves.
-8. **Continuous dead zone and response curve.** The output now starts at 0 at the edge of a smaller dead zone (6 instead of 16/20) and follows `out = L·((1−e)·u + e·u³)` up to full deflection. With `RESPONSE_EXPO = 0.15` the response is almost linear: small movements produce small, immediate motion, with a slight acceleration towards the end of travel.
+6. **Re-zero when the knob is free.** The spring does not always return exactly to centre, and after a large move it creeps back over a few seconds. Without a correction, that offset shows up as drift. No hand is perfectly still, so the firmware watches the short-term jitter of every raw axis. When all six stay at the sensor noise level, the knob is not being touched, and whatever it reads becomes the new zero, however large the offset. A hand holding the knob, even very steadily, jitters at least three times more than the noise, so a deliberate move is never cancelled. In practice the zero is corrected about 2.5 s after you let go (`STILL_*`, `AUTOZERO_TAU_S`).
+
+   An earlier version re-zeroed whenever all axes were below a threshold. That also happened during a move, each time the knob passed through the centre, so part of the move was cancelled and the view drifted afterwards. This version replaces it.
+7. **Low-pass filter always running** (time constant 50 ms, timed in microseconds). The original code reset the filter inside the dead zone, so every axis jumped from 0 to the dead-zone value when you started to move. That caused visible stutter in slow moves.
+8. **Continuous dead zone and response curve.** The output starts at 0 at the edge of a much smaller dead zone (3.5 instead of 16/20) and follows `out = L·((1−e)·u + e·u³)` up to full deflection. With `RESPONSE_EXPO = -0.4` the curve starts steep, so small movements respond immediately, and flattens towards the end of travel. This way the knob does not need to be pushed far, which matters when the base is light.
+
+### USB reports
+
+- **Repeated like a real SpaceMouse.** The original firmware sent the axes report only when a value changed. If a report was lost, for example the final return to zero, the host stayed on the last value it had received and the view kept moving. The report is now also repeated every 8 ms while the knob is deflected and every 100 ms at rest (`HID_REPEAT_*`), so the host recovers from a lost report.
+- **One report per cycle, checked.** Axes and buttons used to be sent back to back. The second report found the endpoint still busy and was dropped, but the firmware marked it as sent, so a button press made while moving the knob could be lost. Now only one report is sent per cycle, buttons first. A report counts as sent only if the send succeeded.
+- **Zero during calibration.** While the rest position is being measured, the host is told that the knob is at rest.
 
 ### LEDs
 
@@ -66,12 +84,13 @@ The original pipeline was: raw axes → gain → low-pass filter → hard dead z
 
 ### Telemetry
 
-With telemetry enabled, the serial output also includes the six raw axes (`>rtx … >rrz`) before compensation and gain. This is how the cross-talk coefficients above were measured.
+With telemetry enabled, the serial output includes the six raw axes (`>rtx … >rrz`) before compensation and gain. This is how the cross-talk coefficients above were measured. It also reports the loop rate (`>hz`), the sensor read time in µs (`>tread`), the largest field component (`>bmax`), whether all sensors accepted short range and fast mode (`>sens`, 7 = all three) and whether the knob is currently detected as free (`>still`). Set `ENABLE_TELEMETRY = false` once you no longer need it.
 
 ### Other notes
 
-- Holding both side buttons for 3 seconds still recalibrates the rest position, as in the original firmware.
+- Holding both side buttons for 3 seconds still recalibrates the rest position, as in the original firmware. With the re-zero described above this should rarely be needed.
 - The board can be reflashed without opening the case (see below), so tuning values can be changed at any time after final assembly.
+- Known issue, unchanged from the original: after 2 minutes without movement the board goes to sleep, and the sleep state only watches the buttons. Press a button to wake it.
 
 ---
 
@@ -83,9 +102,15 @@ With telemetry enabled, the serial output also includes the six raw axes (`>rtx 
 tools/flash_macos.sh
 ```
 
+To flash a build you already have, for example a copy of a previous version kept as a fallback, pass the `.uf2` file and nothing is compiled:
+
+```bash
+tools/flash_macos.sh path/to/firmware.uf2
+```
+
 The script does four things:
 
-1. Opens the board's serial port at 1200 baud, which reboots the RP2040 into its UF2 bootloader.
+1. Opens the board's serial port at 1200 baud and toggles DTR, which reboots the RP2040 into its UF2 bootloader.
 2. Copies `firmware.uf2` onto the `RPI-RP2` drive.
 3. Waits for the drive to disappear.
 4. Checks that macOS sees the device again as a SpaceMouse Compact.

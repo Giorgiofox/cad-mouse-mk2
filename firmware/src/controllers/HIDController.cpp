@@ -72,25 +72,37 @@ bool HIDController::axesReportChanged(const ReportAxes& axes) const {
 }
 
 bool HIDController::sendReports(const float motion[6], uint16_t buttonBits) {
-  const ReportAxes axes = makeAxesReport(motion);
-  const bool sendAxes = axesReportChanged(axes);
-  const bool sendButtons = (buttonBits != buttonBitsSent_);
-
-  if (!usbHid_.ready() || (!sendAxes && !sendButtons)) {
+  if (!usbHid_.ready()) {
     return false;
   }
 
-  if (sendAxes) {
-    usbHid_.sendReport(0x01, &axes, sizeof(axes));
-    lastSentAxes_ = axes;
-  }
-
-  if (sendButtons) {
+  // One report per call: a second report sent right after the first finds the
+  // endpoint busy and is dropped. Buttons go first.
+  const uint16_t buttons = buttonBits & 0x0003;
+  if (buttons != buttonBitsSent_) {
     ReportButtons btn{};
-    btn.bits = buttonBits & 0x0003;
-    usbHid_.sendReport(0x03, &btn, sizeof(btn));
-    buttonBitsSent_ = buttonBits;
+    btn.bits = buttons;
+    if (usbHid_.sendReport(0x03, &btn, sizeof(btn))) {
+      buttonBitsSent_ = buttons;
+      return true;
+    }
+    return false;
   }
 
-  return true;
+  // Axes: send on change, and repeat the last value periodically like a real
+  // SpaceMouse, so a lost report (for example the final return to zero) cannot
+  // leave the host stuck on a stale value.
+  const ReportAxes axes = makeAxesReport(motion);
+  const unsigned long now = millis();
+  const bool moving = axes.x || axes.y || axes.z || axes.rx || axes.ry || axes.rz;
+  const unsigned long repeatMs = moving ? Config::HID_REPEAT_MOVING_MS : Config::HID_REPEAT_IDLE_MS;
+  if (!axesReportChanged(axes) && (now - lastAxesSentMs_) < repeatMs) {
+    return false;
+  }
+  if (usbHid_.sendReport(0x01, &axes, sizeof(axes))) {
+    lastSentAxes_ = axes;
+    lastAxesSentMs_ = now;
+    return true;
+  }
+  return false;
 }

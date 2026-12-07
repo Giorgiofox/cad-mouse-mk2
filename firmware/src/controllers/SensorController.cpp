@@ -36,19 +36,30 @@ void SensorController::begin() {
   powerOn(Config::PIN_MAG1_LS);
   mag1Sensor_.begin(true, false, false, true);
   mag1Sensor_.setIICAddress(TLx493D_IIC_ADDR_A2_e);
-  mag1Sensor_.setSensitivity(TLx493D_EXTRA_SHORT_RANGE_e);
+  sensOk_[0] = mag1Sensor_.setSensitivity(TLx493D_SHORT_RANGE_e);
   delay(10);
 
   powerOn(Config::PIN_MAG2_LS);
   mag2Sensor_.begin(true, false, false, true);
   mag2Sensor_.setIICAddress(TLx493D_IIC_ADDR_A1_e);
-  mag2Sensor_.setSensitivity(TLx493D_EXTRA_SHORT_RANGE_e);
+  sensOk_[1] = mag2Sensor_.setSensitivity(TLx493D_SHORT_RANGE_e);
   delay(10);
 
   powerOn(Config::PIN_MAG3_LS);
   mag3Sensor_.begin(true, false, false, true);
-  mag3Sensor_.setSensitivity(TLx493D_EXTRA_SHORT_RANGE_e);
+  sensOk_[2] = mag3Sensor_.setSensitivity(TLx493D_SHORT_RANGE_e);
   delay(10);
+
+  // The sensor library re-initialises the bus at its default 100 kHz, which
+  // made one reading of the three sensors take ~7 ms. The TLx493D-A2B6
+  // supports fast-mode plus (1 MHz).
+  Wire.setClock(1000000);
+
+  // Fast mode: the sensors convert continuously instead of in low-power
+  // cycles, so a read no longer waits for a new conversion.
+  fastOk_[0] = mag1Sensor_.setPowerMode(TLx493D_FAST_MODE_e);
+  fastOk_[1] = mag2Sensor_.setPowerMode(TLx493D_FAST_MODE_e);
+  fastOk_[2] = mag3Sensor_.setPowerMode(TLx493D_FAST_MODE_e);
 }
 
 void SensorController::readRaw(float out[9]) {
@@ -56,9 +67,11 @@ void SensorController::readRaw(float out[9]) {
   double mag2x = 0, mag2y = 0, mag2z = 0, temp2 = 0;
   double mag3x = 0, mag3y = 0, mag3z = 0, temp3 = 0;
 
+  const unsigned long t0 = micros();
   mag1Sensor_.getMagneticFieldAndTemperature(&mag1x, &mag1y, &mag1z, &temp1);
   mag2Sensor_.getMagneticFieldAndTemperature(&mag2x, &mag2y, &mag2z, &temp2);
   mag3Sensor_.getMagneticFieldAndTemperature(&mag3x, &mag3y, &mag3z, &temp3);
+  lastReadUs_ = micros() - t0;
 
   // MAG1 = bottom, MAG2 = top left, MAG3 = top right.
   out[0] = mag1x;
@@ -70,6 +83,12 @@ void SensorController::readRaw(float out[9]) {
   out[6] = mag3x;
   out[7] = mag3y;
   out[8] = mag3z;
+
+  float m = 0.0;
+  for (int i = 0; i < 9; i++) {
+    if (fabsf(out[i]) > m) m = fabsf(out[i]);
+  }
+  lastMaxAbs_ = m;
 }
 
 void SensorController::beginCalibration() {

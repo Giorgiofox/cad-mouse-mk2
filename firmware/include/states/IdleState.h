@@ -15,7 +15,7 @@ class IdleState : public State {
   void runMotionPipeline(float dt, unsigned long now);
   void handleSleepTransition(unsigned long now);
 
-  unsigned long lastUpdateMs_ = 0;
+  unsigned long lastUpdateUs_ = 0;
   unsigned long lastActivityMs_ = 0;
   bool flashOnEnter_ = false;
 };

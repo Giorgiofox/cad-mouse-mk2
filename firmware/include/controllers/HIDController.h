@@ -24,4 +24,5 @@ class HIDController {
   Adafruit_USBD_HID usbHid_;
   uint16_t buttonBitsSent_ = 0;
   ReportAxes lastSentAxes_{};
+  unsigned long lastAxesSentMs_ = 0;
 };

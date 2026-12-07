@@ -8,4 +8,7 @@ class TelemetryController {
 
  private:
   int tick_ = 0;
+  unsigned long loops_ = 0;
+  unsigned long rateStartMs_ = 0;
+  float hz_ = 0.0;
 };

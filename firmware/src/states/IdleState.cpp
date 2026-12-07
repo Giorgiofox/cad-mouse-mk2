@@ -7,7 +7,7 @@
 #include "StateMachine.h"
 
 void IdleState::enter() {
-  lastUpdateMs_ = 0;
+  lastUpdateUs_ = 0;
   lastActivityMs_ = millis();
   if (flashOnEnter_) {
     flashOnEnter_ = false;
@@ -67,9 +67,11 @@ void IdleState::update() {
     lastActivityMs_ = now;
   }
 
-  const float dt = (lastUpdateMs_ == 0) ? 0.01
-                                        : ((now - lastUpdateMs_) / 1000.0);
-  lastUpdateMs_ = now;
+  // The loop now runs at ~750 Hz, so time steps are measured in microseconds.
+  const unsigned long nowUs = micros();
+  const float dt = (lastUpdateUs_ == 0) ? 0.001
+                                        : ((nowUs - lastUpdateUs_) / 1000000.0);
+  lastUpdateUs_ = nowUs == 0 ? 1 : nowUs;
   runMotionPipeline(dt, now);
   handleSleepTransition(now);
 }

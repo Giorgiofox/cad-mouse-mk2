@@ -34,6 +34,12 @@ void MotionController::reset() {
     bias_[i] = 0.0;
   }
   motionActive_ = false;
+  for (int i = 0; i < 6; i++) {
+    stillMean_[i] = 0.0;
+    stillVar_[i] = 1.0;  // start "not still" until real readings come in
+  }
+  stillSinceMs_ = 0;
+  still_ = false;
 }
 
 float MotionController::clampf(float v, float lo, float hi) {
@@ -114,8 +120,10 @@ void MotionController::compute(const float raw[9], const float* baseline, float 
   rawAxes_[4] = ry;
   rawAxes_[5] = rz;
 
-  const float txc = tx - Config::K_TX_RY[ry >= 0.0 ? 0 : 1] * ry;
-  const float tyc = ty - Config::K_TY_RX[rx >= 0.0 ? 0 : 1] * rx;
+  const int iy = (ry >= 0.0) ? 0 : 1;
+  const int ix = (rx >= 0.0) ? 0 : 1;
+  const float txc = tx - (Config::K_TX_RY[iy] + Config::K2_TX_RY[iy] * fabs(ry)) * ry;
+  const float tyc = ty - (Config::K_TY_RX[ix] + Config::K2_TY_RX[ix] * fabs(rx)) * rx;
 
   // Apply sign fixes and gains
   float y[6];
@@ -153,15 +161,32 @@ void MotionController::compute(const float raw[9], const float* baseline, float 
     }
   }
 
-  // Auto-zero: follow the rest value slowly while the knob is at rest.
-  bool resting = true;
-  for (int i = 0; i < 6; i++) {
-    if (fabs(y[i] - bias_[i]) > Config::AUTOZERO_THR) {
-      resting = false;
-      break;
+  // Stillness: short-term jitter of every raw axis below the sensor noise.
+  const unsigned long nowMs = millis();
+  {
+    const float a = dt / (Config::STILL_TAU_S + dt);
+    bool quiet = true;
+    for (int i = 0; i < 6; i++) {
+      const float d = rawAxes_[i] - stillMean_[i];
+      stillMean_[i] += a * d;
+      stillVar_[i] += a * (d * d - stillVar_[i]);
+      const float lim = (i < 3) ? Config::STILL_STD_T : Config::STILL_STD_R;
+      const float cap = Config::STILL_CAP * lim;
+      if (stillVar_[i] > cap * cap) stillVar_[i] = cap * cap;
+      if (stillVar_[i] > lim * lim) quiet = false;
     }
+    if (!quiet) {
+      stillSinceMs_ = 0;
+    } else if (stillSinceMs_ == 0) {
+      stillSinceMs_ = nowMs;
+    }
+    still_ = stillSinceMs_ != 0 && (nowMs - stillSinceMs_) >= Config::STILL_MS;
   }
-  if (resting) {
+
+  // Auto-zero only while nobody touches the knob (see stillness above). The
+  // earlier threshold-based auto-zero also ran while the knob was being moved
+  // through the centre, cancelling part of the movement and leaving an offset.
+  if (still_) {
     const float a = dt / (Config::AUTOZERO_TAU_S + dt);
     for (int i = 0; i < 6; i++) {
       bias_[i] += a * (y[i] - bias_[i]);

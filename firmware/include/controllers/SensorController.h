@@ -16,6 +16,11 @@ class SensorController {
   bool calibrationDone() const;
 
   const float* baseline() const;
+  // Whether the short (x2) range was accepted by each sensor.
+  bool sensitivityOk(int i) const { return sensOk_[i] && fastOk_[i]; }
+  // Largest |field| component (mT) in the last reading.
+  float lastMaxAbs() const { return lastMaxAbs_; }
+  unsigned long lastReadUs() const { return lastReadUs_; }
 
  private:
   static void powerOff(int pin);
@@ -31,4 +36,8 @@ class SensorController {
   unsigned long lastCalibrationSampleMs_ = 0;
   float calibrationSum_[9] = {};
   float baseline_[9] = {};
+  bool sensOk_[3] = {};
+  bool fastOk_[3] = {};
+  float lastMaxAbs_ = 0.0;
+  unsigned long lastReadUs_ = 0;
 };

@@ -90,7 +90,7 @@ With telemetry enabled, the serial output includes the six raw axes (`>rtx … >
 
 - Holding both side buttons for 3 seconds still recalibrates the rest position, as in the original firmware. With the re-zero described above this should rarely be needed.
 - The board can be reflashed without opening the case (see below), so tuning values can be changed at any time after final assembly.
-- Known issue, unchanged from the original: after 2 minutes without movement the board goes to sleep, and the sleep state only watches the buttons. Press a button to wake it.
+- Sleep after 10 minutes without movement (was 2, `IDLE_SLEEP_TIMEOUT_MS`). Known issue, unchanged from the original: the sleep state only watches the buttons, so press a button to wake it.
 
 ---
 

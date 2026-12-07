@@ -110,6 +110,6 @@ const unsigned long HID_REPEAT_MOVING_MS = 8;
 const unsigned long HID_REPEAT_IDLE_MS = 100;
 
 // FSM timing
-const long IDLE_SLEEP_TIMEOUT_MS = 2 * 60 * 1000;
+const long IDLE_SLEEP_TIMEOUT_MS = 10 * 60 * 1000;  // was 2 min
 
 }  // namespace Config
